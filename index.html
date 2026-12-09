@@ -1,0 +1,1071 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TokenLeak — Zero-SDK LLM Cost Auditor</title>
+  <!-- Google Fonts: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- PapaParse for client-side CSV parsing -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Clean PDF / Print Formatting */
+    @media print {
+      @page {
+        margin: 14mm;
+        size: auto;
+      }
+      body {
+        background: #ffffff !important;
+        color: #0f172a !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      .no-print {
+        display: none !important;
+      }
+      .print-break-avoid {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      .print-shadow-none {
+        box-shadow: none !important;
+      }
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen flex flex-col">
+
+  <!-- Top Navigation Header -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+      <!-- Brand + Privacy Badge -->
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="flex items-center gap-2 shrink-0">
+          <div class="w-8 h-8 rounded-lg bg-slate-900 flex items-center justify-center text-white font-bold text-sm shadow-sm">
+            TL
+          </div>
+          <span class="text-lg font-bold tracking-tight text-slate-900">TokenLeak</span>
+        </div>
+        <span class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80 truncate">
+          <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
+          100% Local Processing &mdash; Your CSV never leaves your browser.
+        </span>
+      </div>
+
+      <!-- Report Action Buttons (Visible only when report is loaded) -->
+      <div id="headerActions" class="hidden items-center gap-2 no-print shrink-0">
+        <button
+          id="btnResetTop"
+          type="button"
+          class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 hover:text-slate-900 transition-colors cursor-pointer"
+        >
+          <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+          </svg>
+          <span>Load Another CSV</span>
+        </button>
+        <button
+          id="btnExportPdf"
+          type="button"
+          class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 transition-colors shadow-sm cursor-pointer"
+        >
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+          </svg>
+          <span>Save / Print PDF</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content Container -->
+  <main class="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
+
+    <!-- Inline Error Alert Banner -->
+    <div id="errorBox" class="hidden mb-6 rounded-xl bg-red-50 border border-red-200 p-4 text-red-800 no-print">
+      <div class="flex items-start gap-3">
+        <svg class="w-5 h-5 text-red-600 shrink-0 mt-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+        </svg>
+        <div class="flex-1 text-sm">
+          <p class="font-semibold text-red-900">Unable to audit CSV</p>
+          <p id="errorMessage" class="mt-0.5 text-red-700"></p>
+        </div>
+        <button id="btnCloseError" type="button" class="text-red-500 hover:text-red-700 p-1 rounded-lg cursor-pointer" aria-label="Dismiss error">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- ========================================================= -->
+    <!-- VIEW 1: LANDING / UPLOAD STATE                            -->
+    <!-- ========================================================= -->
+    <section id="uploadView" class="max-w-3xl mx-auto">
+      <!-- Mobile Privacy Badge -->
+      <div class="sm:hidden flex justify-center mb-5">
+        <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+          <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+          100% Local Processing &mdash; Your CSV never leaves your browser.
+        </span>
+      </div>
+
+      <!-- Hero Copy -->
+      <div class="text-center mb-8">
+        <h1 class="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900 leading-tight">
+          Find Hidden OpenAI &amp; OpenRouter Token Leaks in Seconds
+        </h1>
+        <p class="mt-3 text-base sm:text-lg text-slate-600 max-w-2xl mx-auto">
+          Drop your raw usage CSV export. Runs 100% locally in your browser &mdash; no prompts, no API keys, no server uploads.
+        </p>
+      </div>
+
+      <!-- Drag & Drop Card -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-7">
+        <div
+          id="dropZone"
+          role="button"
+          tabindex="0"
+          class="group relative flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 hover:bg-slate-50 hover:border-slate-400 transition-all px-6 py-12 text-center cursor-pointer"
+        >
+          <input id="csvFileInput" type="file" accept=".csv,text/csv" class="hidden" />
+          <div class="w-12 h-12 rounded-xl bg-white border border-slate-200 shadow-sm flex items-center justify-center mb-4 group-hover:scale-105 transition-transform">
+            <svg class="w-6 h-6 text-slate-700" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+            </svg>
+          </div>
+          <p class="text-base font-semibold text-slate-900">
+            Drag &amp; drop your usage CSV here
+          </p>
+          <p class="mt-1 text-sm text-slate-500">
+            or <span class="text-slate-900 font-medium underline underline-offset-2">click to browse</span> (.csv files from OpenAI or OpenRouter)
+          </p>
+        </div>
+
+        <!-- Secondary Demo Button -->
+        <div class="mt-5 flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 border-t border-slate-100">
+          <p class="text-xs text-slate-500">
+            Want to see what a finished audit looks like first?
+          </p>
+          <button
+            id="btnLoadDemo"
+            type="button"
+            class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200/80 border border-slate-200 transition-colors cursor-pointer"
+          >
+            <svg class="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            Load Sample CSV (Demo)
+          </button>
+        </div>
+      </div>
+
+      <!-- Compact 2-Column Export Helper -->
+      <div class="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div class="bg-white rounded-xl border border-slate-200 p-4 flex items-start gap-3">
+          <div class="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0 text-xs font-bold text-slate-700">
+            OA
+          </div>
+          <div class="text-sm">
+            <h2 class="font-semibold text-slate-900">How to export from OpenAI</h2>
+            <p class="mt-1 text-slate-600 text-xs leading-relaxed">
+              Go to <span class="font-mono text-slate-800 bg-slate-100 px-1.5 py-0.5 rounded">platform.openai.com/usage</span> &rarr; click <strong>Export</strong> (top right) to download your raw token CSV.
+            </p>
+          </div>
+        </div>
+
+        <div class="bg-white rounded-xl border border-slate-200 p-4 flex items-start gap-3">
+          <div class="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0 text-xs font-bold text-slate-700">
+            OR
+          </div>
+          <div class="text-sm">
+            <h2 class="font-semibold text-slate-900">How to export from OpenRouter</h2>
+            <p class="mt-1 text-slate-600 text-xs leading-relaxed">
+              Go to <span class="font-mono text-slate-800 bg-slate-100 px-1.5 py-0.5 rounded">openrouter.ai/activity</span> &rarr; click <strong>Export CSV</strong> to download your usage logs.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================================= -->
+    <!-- VIEW 2: AUDIT REPORT DASHBOARD                            -->
+    <!-- ========================================================= -->
+    <section id="reportView" class="hidden space-y-6">
+
+      <!-- Report Title & Metadata Bar -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm print-shadow-none p-5 sm:p-6">
+        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                EXECUTIVE FINOPS AUDIT
+              </span>
+              <span id="demoBadge" class="hidden inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                SAMPLE DATA
+              </span>
+            </div>
+            <h1 class="mt-2 text-2xl font-bold tracking-tight text-slate-900">
+              API Token Waste &amp; Cost Optimization Audit
+            </h1>
+          </div>
+
+          <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl px-4 py-3">
+            <div>
+              <span class="text-slate-400 block">Source File</span>
+              <span id="metaFile" class="font-semibold text-slate-800 font-mono"></span>
+            </div>
+            <div>
+              <span class="text-slate-400 block">Generated</span>
+              <span id="metaDate" class="font-semibold text-slate-800"></span>
+            </div>
+            <div>
+              <span class="text-slate-400 block">Date Span</span>
+              <span id="metaSpan" class="font-semibold text-slate-800"></span>
+            </div>
+            <div>
+              <span class="text-slate-400 block">API Calls</span>
+              <span id="metaCalls" class="font-semibold text-slate-800"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Short-Sample Warning Banner (Shown when days_span < 7) -->
+      <div id="shortSampleWarning" class="hidden rounded-xl bg-amber-50 border border-amber-200 p-4 text-amber-900 print-break-avoid">
+        <div class="flex items-start gap-3">
+          <svg class="w-5 h-5 text-amber-600 shrink-0 mt-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+          </svg>
+          <p id="shortSampleText" class="text-sm leading-relaxed"></p>
+        </div>
+      </div>
+
+      <!-- 4 KPI Cards -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <!-- KPI 1: Actual Period Spend -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm print-shadow-none p-5 print-break-avoid">
+          <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Period Spend</p>
+          <p id="kpiPeriodSpend" class="mt-2 text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">$0.00</p>
+          <p id="kpiPeriodSpanSub" class="mt-1 text-xs text-slate-500">Actual spend in CSV</p>
+        </div>
+
+        <!-- KPI 2: Projected 30-Day Spend -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm print-shadow-none p-5 print-break-avoid">
+          <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Projected 30-Day Spend</p>
+          <p id="kpiMonthlySpend" class="mt-2 text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">$0.00</p>
+          <p class="mt-1 text-xs text-slate-500">Normalized to 30-day run rate</p>
+        </div>
+
+        <!-- KPI 3: Estimated Monthly Savings -->
+        <div class="bg-white rounded-2xl border border-emerald-200 shadow-sm print-shadow-none p-5 print-break-avoid relative overflow-hidden">
+          <div class="flex items-center justify-between">
+            <p class="text-xs font-medium uppercase tracking-wider text-emerald-700">Est. Monthly Savings</p>
+            <span id="kpiSavingPct" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">0%</span>
+          </div>
+          <p id="kpiEstSaving" class="mt-2 text-2xl sm:text-3xl font-extrabold tracking-tight text-emerald-600">$0.00</p>
+          <p class="mt-1 text-xs text-slate-500">Capped at 65% to avoid overlap</p>
+        </div>
+
+        <!-- KPI 4: Projected Post-Audit Bill -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm print-shadow-none p-5 print-break-avoid">
+          <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Projected Post-Audit Bill</p>
+          <p id="kpiProjectedBill" class="mt-2 text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">$0.00</p>
+          <p class="mt-1 text-xs text-slate-500">Illustrative optimized 30-day bill</p>
+        </div>
+      </div>
+
+      <!-- Detected Leaks Section -->
+      <div class="space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-lg font-bold text-slate-900">Diagnostic Findings &amp; Optimization Hypotheses</h2>
+          <span class="text-xs text-slate-500">Sorted by highest estimated monthly savings</span>
+        </div>
+        <div id="leaksContainer" class="space-y-4"></div>
+      </div>
+
+      <!-- Model Breakdown Table -->
+      <section class="bg-white rounded-2xl border border-slate-200 shadow-sm print-shadow-none overflow-hidden print-break-avoid">
+        <div class="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Spend Breakdown by Model</h2>
+            <p class="text-xs text-slate-500">Exact token volume and cost distribution measured from your CSV</p>
+          </div>
+          <span id="modelTotalSpendBadge" class="inline-flex items-center self-start sm:self-auto px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+            Period Total: $0.00
+          </span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr class="bg-slate-50 border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                <th class="py-3 px-5">Model</th>
+                <th class="py-3 px-4 text-right">Calls</th>
+                <th class="py-3 px-4 text-right">Input Tokens</th>
+                <th class="py-3 px-4 text-right">Output Tokens</th>
+                <th class="py-3 px-4 text-right">Period Cost</th>
+                <th class="py-3 px-5 w-44">Spend Share</th>
+              </tr>
+            </thead>
+            <tbody id="modelTableBody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Methodology & Scientific References Footer Section -->
+      <section class="bg-white rounded-2xl border border-slate-200 shadow-sm print-shadow-none p-5 sm:p-6 print-break-avoid">
+        <h2 class="text-base font-bold text-slate-900">Methodology &amp; Scientific References (2025&ndash;2026)</h2>
+        <p class="mt-1.5 text-xs text-slate-600 leading-relaxed">
+          TokenLeak operates 100% client-side without inspecting prompt text (zero-SDK). Token counts, model shares, and spend anomalies are exact measurements from your CSV; dollar savings are conservative FinOps heuristics capped at 65% of projected monthly spend to prevent double-counting overlapping optimizations.
+        </p>
+        <ul class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-700">
+          <li class="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+            <span class="font-semibold text-slate-900 block">Silent and Costly &mdash; Zhang et al. (Oct 2026)</span>
+            <span class="text-slate-600"><em>arXiv:2610.34817</em> &mdash; Empirical study of prompt-caching mis-integrations in LLM agents, showing that broken cache prefixes fail silently while inflating API bills.</span>
+          </li>
+          <li class="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+            <span class="font-semibold text-slate-900 block">Context Rot &mdash; Chroma Technical Report (July 2025)</span>
+            <span class="text-slate-600"><em>Hong, Troynikov &amp; Huber (2025)</em> &mdash; Benchmarked 18 frontier models (GPT-4.1, Claude 4, Gemini 2.5, Qwen3) and proved output accuracy degrades as input length grows.</span>
+          </li>
+          <li class="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+            <span class="font-semibold text-slate-900 block">TokenPilot &mdash; Cache-Efficient Agent Context (June 2026)</span>
+            <span class="text-slate-600"><em>arXiv:2606.17016</em> &mdash; Demonstrates 56%&ndash;87% inference cost reductions in multi-turn LLM agents via cache-aware context compaction and eviction.</span>
+          </li>
+          <li class="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+            <span class="font-semibold text-slate-900 block">SLARouter &mdash; Woisetschl&auml;ger et al. (Sep 2026)</span>
+            <span class="text-slate-600"><em>arXiv:2606.19376</em> &mdash; Cost-optimal LLM routing with user-satisfaction guarantees, reducing operating costs by up to 2.2x over static frontier baselines.</span>
+          </li>
+          <li class="rounded-xl bg-slate-50 border border-slate-200/80 p-3 md:col-span-2">
+            <span class="font-semibold text-slate-900 block">Provider Prompt Caching Docs (OpenAI / Anthropic, 2026)</span>
+            <span class="text-slate-600">Official provider pricing confirms 50%&ndash;90% input token discounts on repeated static prompt prefixes (&ge;1,024 tokens) within active cache TTL windows.</span>
+          </li>
+        </ul>
+      </section>
+
+      <!-- Report Footer Note -->
+      <div class="text-center pt-2 pb-4 text-xs text-slate-500">
+        <p>
+          Generated by <strong>TokenLeak</strong> &mdash; 100% Local Processing. Your CSV was analyzed in browser memory; zero bytes were transmitted to any external server.
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <!-- ========================================================= -->
+  <!-- APPLICATION LOGIC (100% CLIENT-SIDE PORT OF auditor.py)   -->
+  <!-- ========================================================= -->
+  <script>
+    (function () {
+      'use strict';
+
+      // Pricing fallback ($ per 1M tokens: [input, output])
+      // Ordered from most specific to least specific so "gpt-4o-mini" matches before "gpt-4o" and "gpt-4".
+      const FALLBACK_PRICING = [
+        ['gpt-4o-mini', [0.15, 0.60]],
+        ['gpt-4o', [2.50, 10.00]],
+        ['gpt-4-turbo', [10.00, 30.00]],
+        ['gpt-4', [30.00, 60.00]],
+        ['claude-3.5-haiku', [0.80, 4.00]],
+        ['claude-3.5-sonnet', [3.00, 15.00]],
+        ['claude-3-7-sonnet', [3.00, 15.00]],
+        ['claude-sonnet', [3.00, 15.00]],
+        ['gemini-2.0-flash', [0.10, 0.40]],
+        ['o1', [15.00, 60.00]],
+        ['o3', [10.00, 40.00]],
+      ];
+
+      const DEFAULT_PRICING = [2.50, 10.00];
+      const HEAVY_MODEL_KEYWORDS = ['gpt-4o', 'gpt-4', 'sonnet', 'opus', 'o1', 'o3'];
+      const LIGHT_MODEL_KEYWORDS = ['mini', 'haiku', 'flash', 'nano'];
+
+      // Column candidate mappings (case-insensitive)
+      const COL_CANDIDATES = {
+        timestamp: ['timestamp', 'created_at', 'date', 'time', 'start_time', 'start_time_iso', 'aggregation_timestamp'],
+        model: ['model', 'model_name', 'snapshot_id', 'model_permaslug'],
+        input_tokens: ['input_tokens', 'prompt_tokens', 'n_context_tokens_total', 'tokens_prompt', 'num_input_tokens'],
+        output_tokens: ['output_tokens', 'completion_tokens', 'n_generated_tokens_total', 'tokens_completion', 'num_output_tokens'],
+        cached_tokens: ['cached_tokens', 'input_cached_tokens', 'prompt_tokens_cached', 'num_input_cached_tokens'],
+        cost_usd: ['cost_usd', 'cost', 'total_cost', 'usage_usd', 'usage', 'cost_in_usd'],
+      };
+
+      // DOM References
+      const uploadView = document.getElementById('uploadView');
+      const reportView = document.getElementById('reportView');
+      const headerActions = document.getElementById('headerActions');
+      const dropZone = document.getElementById('dropZone');
+      const csvFileInput = document.getElementById('csvFileInput');
+      const btnLoadDemo = document.getElementById('btnLoadDemo');
+      const btnResetTop = document.getElementById('btnResetTop');
+      const btnExportPdf = document.getElementById('btnExportPdf');
+      const errorBox = document.getElementById('errorBox');
+      const errorMessage = document.getElementById('errorMessage');
+      const btnCloseError = document.getElementById('btnCloseError');
+
+      // Formatting Helpers
+      function formatCurrency(val) {
+        return '$' + Number(val || 0).toLocaleString('en-US', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        });
+      }
+
+      function formatInt(val) {
+        return Math.round(Number(val || 0)).toLocaleString('en-US');
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#039;');
+      }
+
+      function showError(msg) {
+        errorMessage.textContent = msg;
+        errorBox.classList.remove('hidden');
+        errorBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+
+      function hideError() {
+        errorBox.classList.add('hidden');
+        errorMessage.textContent = '';
+      }
+
+      function showUploadView() {
+        hideError();
+        reportView.classList.add('hidden');
+        headerActions.classList.add('hidden');
+        headerActions.classList.remove('flex');
+        uploadView.classList.remove('hidden');
+        csvFileInput.value = '';
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+
+      function showReportView() {
+        hideError();
+        uploadView.classList.add('hidden');
+        reportView.classList.remove('hidden');
+        headerActions.classList.remove('hidden');
+        headerActions.classList.add('flex');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+
+      // Model classification
+      function isHeavyModel(modelName) {
+        const name = String(modelName || '').toLowerCase();
+        if (LIGHT_MODEL_KEYWORDS.some((k) => name.includes(k))) {
+          return false;
+        }
+        return HEAVY_MODEL_KEYWORDS.some((k) => name.includes(k));
+      }
+
+      // Cost estimation when cost_usd column is absent
+      function estimateCost(modelName, inputTokens, outputTokens) {
+        const name = String(modelName || '').toLowerCase();
+        let inPrice = DEFAULT_PRICING[0];
+        let outPrice = DEFAULT_PRICING[1];
+        for (let i = 0; i < FALLBACK_PRICING.length; i++) {
+          const [key, prices] = FALLBACK_PRICING[i];
+          if (name.includes(key)) {
+            inPrice = prices[0];
+            outPrice = prices[1];
+            break;
+          }
+        }
+        return (inputTokens / 1_000_000) * inPrice + (outputTokens / 1_000_000) * outPrice;
+      }
+
+      // Flexible timestamp parser (ISO strings, standard dates, Unix seconds or milliseconds)
+      function parseTimestamp(raw) {
+        if (raw === null || raw === undefined || raw === '') return null;
+        const trimmed = String(raw).trim();
+        if (!trimmed) return null;
+
+        // Pure numeric Unix timestamp
+        if (/^\d+(\.\d+)?$/.test(trimmed)) {
+          const num = Number(trimmed);
+          if (!Number.isFinite(num) || num <= 0) return null;
+          // If < 1e12, treat as seconds; otherwise milliseconds
+          const ms = num < 1e12 ? num * 1000 : num;
+          const d = new Date(ms);
+          return Number.isNaN(d.getTime()) ? null : d;
+        }
+
+        const d = new Date(trimmed);
+        return Number.isNaN(d.getTime()) ? null : d;
+      }
+
+      function toDateKey(dateObj) {
+        const y = dateObj.getFullYear();
+        const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+        const d = String(dateObj.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+      }
+
+      function parseNumeric(val) {
+        if (val === null || val === undefined || val === '') return 0;
+        const cleaned = String(val).replace(/[$,]/g, '').trim();
+        const num = Number(cleaned);
+        return Number.isFinite(num) ? num : 0;
+      }
+
+      function computeMedian(values) {
+        if (!values.length) return 0;
+        const sorted = values.slice().sort((a, b) => a - b);
+        const mid = Math.floor(sorted.length / 2);
+        return sorted.length % 2 !== 0
+          ? sorted[mid]
+          : (sorted[mid - 1] + sorted[mid]) / 2;
+      }
+
+      // Normalize raw parsed CSV rows
+      function normalizeRows(rawRows, headers) {
+        const colMap = {};
+        (headers || []).forEach((h) => {
+          if (h) colMap[h.toLowerCase().trim()] = h;
+        });
+
+        function findCol(candidates) {
+          for (let i = 0; i < candidates.length; i++) {
+            if (colMap[candidates[i]]) return colMap[candidates[i]];
+          }
+          return null;
+        }
+
+        const tsCol = findCol(COL_CANDIDATES.timestamp);
+        const modelCol = findCol(COL_CANDIDATES.model);
+        const inCol = findCol(COL_CANDIDATES.input_tokens);
+        const outCol = findCol(COL_CANDIDATES.output_tokens);
+        const cacheCol = findCol(COL_CANDIDATES.cached_tokens);
+        const costCol = findCol(COL_CANDIDATES.cost_usd);
+
+        const normalized = [];
+        for (let i = 0; i < rawRows.length; i++) {
+          const row = rawRows[i];
+          if (!row || typeof row !== 'object') continue;
+
+          const ts = tsCol ? parseTimestamp(row[tsCol]) : new Date();
+          if (!ts) continue;
+
+          const model = modelCol && row[modelCol] ? String(row[modelCol]).trim() : 'unknown';
+          const inputTokens = inCol ? parseNumeric(row[inCol]) : 0;
+          const outputTokens = outCol ? parseNumeric(row[outCol]) : 0;
+          const cachedTokens = cacheCol ? parseNumeric(row[cacheCol]) : 0;
+          const costUsd = costCol
+            ? parseNumeric(row[costCol])
+            : estimateCost(model, inputTokens, outputTokens);
+
+          normalized.push({
+            timestamp: ts,
+            dateKey: toDateKey(ts),
+            model: model || 'unknown',
+            input_tokens: inputTokens,
+            output_tokens: outputTokens,
+            cached_tokens: cachedTokens,
+            cost_usd: costUsd,
+          });
+        }
+
+        return normalized;
+      }
+
+      // Core Audit Engine (exact port of auditor.py)
+      function runAudit(rows, fileName, isDemo) {
+        if (!rows || rows.length === 0) {
+          showError(
+            'No valid rows with recognizable timestamps were found in this CSV. Please make sure you exported the standard usage CSV from OpenAI or OpenRouter.'
+          );
+          return;
+        }
+
+        const totalCalls = rows.length;
+        let totalSpend = 0;
+        let totalInput = 0;
+        let totalOutput = 0;
+        let minTs = Infinity;
+        let maxTs = -Infinity;
+
+        const dailySpendMap = new Map();
+        const modelMap = new Map();
+
+        let cacheEligibleCount = 0;
+        let cacheEligibleCost = 0;
+
+        let heavyShortCount = 0;
+        let heavyShortCost = 0;
+
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i];
+          const t = r.timestamp.getTime();
+          if (t < minTs) minTs = t;
+          if (t > maxTs) maxTs = t;
+
+          totalSpend += r.cost_usd;
+          totalInput += r.input_tokens;
+          totalOutput += r.output_tokens;
+
+          // Daily aggregation
+          dailySpendMap.set(r.dateKey, (dailySpendMap.get(r.dateKey) || 0) + r.cost_usd);
+
+          // Model aggregation
+          if (!modelMap.has(r.model)) {
+            modelMap.set(r.model, {
+              model: r.model,
+              calls: 0,
+              input_tokens: 0,
+              output_tokens: 0,
+              cost_usd: 0,
+            });
+          }
+          const m = modelMap.get(r.model);
+          m.calls += 1;
+          m.input_tokens += r.input_tokens;
+          m.output_tokens += r.output_tokens;
+          m.cost_usd += r.cost_usd;
+
+          // Leak 2 check: Prompt caching eligible
+          if (r.input_tokens >= 1024 && r.cached_tokens === 0) {
+            cacheEligibleCount += 1;
+            cacheEligibleCost += r.cost_usd;
+          }
+
+          // Leak 3 check: Heavy model with short output
+          if (isHeavyModel(r.model) && r.output_tokens < 300) {
+            heavyShortCount += 1;
+            heavyShortCost += r.cost_usd;
+          }
+        }
+
+        const totalTokens = totalInput + totalOutput;
+        const daysSpan = Math.max(1, Math.floor((maxTs - minTs) / 86400000) + 1);
+        const monthlyFactor = 30.0 / daysSpan;
+        const monthlySpend = totalSpend * monthlyFactor;
+
+        const leaks = [];
+
+        // 1. Context Bloat (Input > 85% of total tokens)
+        const inputRatio = totalTokens > 0 ? totalInput / totalTokens : 0;
+        if (inputRatio > 0.85) {
+          const estSaving = monthlySpend * 0.25;
+          leaks.push({
+            title: 'Potential Context Bloat (High Input-to-Output Ratio)',
+            severity: 'HIGH',
+            monthly_saving: Math.round(estSaving * 100) / 100,
+            metric: `${(inputRatio * 100).toFixed(1)}% of all tokens are input`,
+            finding:
+              'Your workflows send substantially more input tokens than they generate. In conversational agents or RAG pipelines, this often indicates unbounded chat history or oversized retrieved chunks being resent on every turn.',
+            fix:
+              'Cap conversation memory to the last 4–6 turns, summarize older context, and tighten RAG retrieval (e.g., top-3/top-4 chunks instead of top-10).',
+            assumption:
+              'Heuristic: assumes ~25% input reduction via history capping/summarization (may not apply to long-document analysis).',
+            reference: 'Chroma Research (2025) — Context Rot & TokenPilot (arXiv:2606.17016)',
+          });
+        }
+
+        // 2. Missing Prompt Caching (input >= 1024 and cached == 0)
+        if (cacheEligibleCount > 0) {
+          const uncachedPct = (cacheEligibleCount / totalCalls) * 100;
+          const estSaving = cacheEligibleCost * 0.65 * 0.50 * monthlyFactor;
+          if (estSaving >= 5) {
+            leaks.push({
+              title: 'Potential Prompt Caching Opportunity',
+              severity: estSaving > 40 ? 'HIGH' : 'MEDIUM',
+              monthly_saving: Math.round(estSaving * 100) / 100,
+              metric: `${uncachedPct.toFixed(1)}% of calls (>=1k input tokens) had 0 cached tokens`,
+              finding: `${cacheEligibleCount.toLocaleString('en-US')} calls with large prompts recorded zero cached tokens. Placing dynamic variables (such as timestamps or user IDs) at the top of the system prompt can prevent automatic prefix caching.`,
+              fix:
+                'Move all static instructions, schemas, and few-shot examples to the top of the prompt, and place dynamic variables at the very end.',
+              assumption:
+                'Heuristic: assumes ~65% input cost share and 50% OpenAI cache discount on repeated prefixes within TTL.',
+              reference: 'Zhang et al. (Oct 2026) — Silent & Costly (arXiv:2610.34817)',
+            });
+          }
+        }
+
+        // 3. Over-Provisioned Models on Simple Tasks
+        if (heavyShortCount > 0) {
+          const estSaving = heavyShortCost * 0.50 * 0.85 * monthlyFactor;
+          if (estSaving >= 5) {
+            leaks.push({
+              title: 'Potential Model Over-Provisioning on Short-Output Calls',
+              severity: estSaving > 40 ? 'HIGH' : 'MEDIUM',
+              monthly_saving: Math.round(estSaving * 100) / 100,
+              metric: `${heavyShortCount.toLocaleString('en-US')} heavy-model calls generated <300 output tokens`,
+              finding:
+                'Frontier models (e.g., GPT-4o / Claude Sonnet) are frequently producing short responses (<300 tokens). While some short outputs require deep reasoning, many represent routing, intent classification, or JSON extraction steps.',
+              fix:
+                'Evaluate routing classification, extraction, and triage nodes to gpt-4o-mini, Claude Haiku, or Gemini Flash — reserving frontier models for complex synthesis.',
+              assumption:
+                'Conservative heuristic: assumes 50% of short-output calls can route to a mini/flash model (~85% cheaper) without quality loss.',
+              reference: 'Woisetschläger et al. (2026) — SLARouter (arXiv:2606.19376)',
+            });
+          }
+        }
+
+        // 4. Spend Spike / Retry Loop
+        const dailyValues = Array.from(dailySpendMap.values());
+        const medianDay = computeMedian(dailyValues);
+        const spikeDays = [];
+        if (medianDay > 0) {
+          dailySpendMap.forEach((val, dateKey) => {
+            if (val > medianDay * 3) {
+              spikeDays.push({ dateKey, val });
+            }
+          });
+        }
+        if (spikeDays.length > 0) {
+          let excessSum = 0;
+          let worstDay = spikeDays[0].dateKey;
+          let worstVal = spikeDays[0].val;
+          for (let i = 0; i < spikeDays.length; i++) {
+            excessSum += spikeDays[i].val - medianDay;
+            if (spikeDays[i].val > worstVal) {
+              worstVal = spikeDays[i].val;
+              worstDay = spikeDays[i].dateKey;
+            }
+          }
+          const excessSpend = excessSum * monthlyFactor;
+          leaks.push({
+            title: 'Spend Anomaly Detected (Possible Retry Loop or Traffic Spike)',
+            severity: 'MEDIUM',
+            monthly_saving: Math.round(excessSpend * 100) / 100,
+            metric: `${spikeDays.length} anomaly day(s) — peak ${formatCurrency(worstVal)} on ${worstDay} (median: ${formatCurrency(medianDay)}/day)`,
+            finding: `Daily spend exceeded 3x your median daily spend (${formatCurrency(medianDay)}/day). This may indicate an unintended agent retry loop, tool-calling error spiral, or a legitimate batch traffic spike.`,
+            fix:
+              'Audit logs for the flagged date(s), add a max-iterations cap (e.g., 5 loops) on agent nodes, and configure a daily spend alert or circuit breaker.',
+            assumption:
+              'Heuristic: measures excess spend above median day; verify whether this was an unintended retry loop or legitimate batch traffic.',
+            reference: 'FinOps Anomaly Detection (3x Median Daily Spend Threshold)',
+          });
+        }
+
+        // Sort leaks by highest estimated monthly savings
+        leaks.sort((a, b) => b.monthly_saving - a.monthly_saving);
+
+        // Cap combined savings at 65% of monthly spend to avoid double counting overlaps
+        const rawTotalSaving = leaks.reduce((acc, item) => acc + item.monthly_saving, 0);
+        const estTotalSaving = Math.min(rawTotalSaving, monthlySpend * 0.65);
+        const savingPct = monthlySpend > 0 ? (estTotalSaving / monthlySpend) * 100 : 0;
+        const projectedBill = Math.max(0, monthlySpend - estTotalSaving);
+
+        // Model breakdown sorted by descending cost
+        const models = Array.from(modelMap.values())
+          .sort((a, b) => b.cost_usd - a.cost_usd)
+          .map((m) => ({
+            ...m,
+            share_pct: totalSpend > 0 ? (m.cost_usd / totalSpend) * 100 : 0,
+          }));
+
+        renderReport({
+          fileName,
+          isDemo,
+          generatedAt: toDateKey(new Date()),
+          daysSpan,
+          totalCalls,
+          totalSpend,
+          monthlySpend,
+          estTotalSaving,
+          savingPct,
+          projectedBill,
+          leaks,
+          models,
+        });
+      }
+
+      // Render audit results into the dashboard UI
+      function renderReport(data) {
+        document.getElementById('metaFile').textContent = data.fileName;
+        document.getElementById('metaDate').textContent = data.generatedAt;
+        document.getElementById('metaSpan').textContent = `${data.daysSpan} ${data.daysSpan === 1 ? 'day' : 'days'}`;
+        document.getElementById('metaCalls').textContent = formatInt(data.totalCalls);
+
+        const demoBadge = document.getElementById('demoBadge');
+        if (data.isDemo) {
+          demoBadge.classList.remove('hidden');
+        } else {
+          demoBadge.classList.add('hidden');
+        }
+
+        // Short-sample warning banner (< 7 days)
+        const shortSampleWarning = document.getElementById('shortSampleWarning');
+        const shortSampleText = document.getElementById('shortSampleText');
+        if (data.daysSpan < 7) {
+          shortSampleText.textContent = `Short sample detected (${data.daysSpan} ${data.daysSpan === 1 ? 'day' : 'days'}). Actual period spend is shown below; 30-day projections are illustrative only and may be skewed by daily variance.`;
+          shortSampleWarning.classList.remove('hidden');
+        } else {
+          shortSampleWarning.classList.add('hidden');
+        }
+
+        // KPIs
+        document.getElementById('kpiPeriodSpend').textContent = formatCurrency(data.totalSpend);
+        document.getElementById('kpiPeriodSpanSub').textContent = `Actual spend over ${data.daysSpan} ${data.daysSpan === 1 ? 'day' : 'days'}`;
+        document.getElementById('kpiMonthlySpend').textContent = `${formatCurrency(data.monthlySpend)}/mo`;
+        document.getElementById('kpiEstSaving').textContent = `${formatCurrency(data.estTotalSaving)}/mo`;
+        document.getElementById('kpiSavingPct').textContent = `${Math.round(data.savingPct)}%`;
+        document.getElementById('kpiProjectedBill').textContent = `${formatCurrency(data.projectedBill)}/mo`;
+
+        // Leaks Cards
+        const leaksContainer = document.getElementById('leaksContainer');
+        if (data.leaks.length === 0) {
+          leaksContainer.innerHTML = `
+            <div class="bg-white rounded-2xl border border-emerald-200 p-6 text-center print-break-avoid">
+              <div class="w-10 h-10 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto mb-3">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                </svg>
+              </div>
+              <h3 class="text-base font-bold text-slate-900">No Major Token Leaks Detected</h3>
+              <p class="mt-1 text-sm text-slate-600 max-w-lg mx-auto">
+                Your usage CSV did not trigger our standard thresholds for context bloat, missing prompt caching, model over-provisioning, or daily spend anomalies.
+              </p>
+            </div>
+          `;
+        } else {
+          leaksContainer.innerHTML = data.leaks
+            .map((leak) => {
+              const isHigh = leak.severity === 'HIGH';
+              const badgeClasses = isHigh
+                ? 'bg-red-50 text-red-700 border-red-200'
+                : 'bg-amber-50 text-amber-700 border-amber-200';
+              return `
+                <article class="bg-white rounded-2xl border border-slate-200 shadow-sm print-shadow-none p-5 sm:p-6 print-break-avoid">
+                  <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                    <div>
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-bold border ${badgeClasses}">
+                          ${escapeHtml(leak.severity)} PRIORITY
+                        </span>
+                        <span class="text-xs font-mono text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                          ${escapeHtml(leak.metric)}
+                        </span>
+                      </div>
+                      <h3 class="mt-2 text-base sm:text-lg font-bold text-slate-900">
+                        ${escapeHtml(leak.title)}
+                      </h3>
+                    </div>
+                    <div class="sm:text-right shrink-0">
+                      <span class="text-xs text-slate-500 block">Est. Monthly Savings</span>
+                      <span class="text-xl font-extrabold text-emerald-600">
+                        ${formatCurrency(leak.monthly_saving)}/mo
+                      </span>
+                    </div>
+                  </div>
+
+                  <p class="mt-3 text-sm text-slate-600 leading-relaxed">
+                    ${escapeHtml(leak.finding)}
+                  </p>
+
+                  <div class="mt-4 rounded-xl bg-emerald-50/70 border border-emerald-200/80 p-3.5">
+                    <div class="flex items-start gap-2.5">
+                      <svg class="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                      </svg>
+                      <div class="text-sm">
+                        <span class="font-semibold text-emerald-900">Recommended Fix: </span>
+                        <span class="text-emerald-800">${escapeHtml(leak.fix)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mt-3 pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-slate-500">
+                    <p><strong class="text-slate-600">Estimation Assumption:</strong> ${escapeHtml(leak.assumption)}</p>
+                    <span class="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-medium shrink-0 self-start sm:self-auto">
+                      ${escapeHtml(leak.reference)}
+                    </span>
+                  </div>
+                </article>
+              `;
+            })
+            .join('');
+        }
+
+        // Model Breakdown Table
+        document.getElementById('modelTotalSpendBadge').textContent = `Period Total: ${formatCurrency(data.totalSpend)}`;
+        const tbody = document.getElementById('modelTableBody');
+        tbody.innerHTML = data.models
+          .map((m) => {
+            const shareWidth = Math.max(0, Math.min(100, m.share_pct));
+            return `
+              <tr class="hover:bg-slate-50/70 transition-colors">
+                <td class="py-3.5 px-5 font-mono text-xs sm:text-sm font-semibold text-slate-900">${escapeHtml(m.model)}</td>
+                <td class="py-3.5 px-4 text-right text-slate-700">${formatInt(m.calls)}</td>
+                <td class="py-3.5 px-4 text-right text-slate-700">${formatInt(m.input_tokens)}</td>
+                <td class="py-3.5 px-4 text-right text-slate-700">${formatInt(m.output_tokens)}</td>
+                <td class="py-3.5 px-4 text-right font-semibold text-slate-900">${formatCurrency(m.cost_usd)}</td>
+                <td class="py-3.5 px-5">
+                  <div class="flex items-center gap-2.5">
+                    <div class="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <div class="h-full rounded-full bg-slate-800" style="width: ${shareWidth.toFixed(1)}%"></div>
+                    </div>
+                    <span class="text-xs font-semibold text-slate-700 w-10 text-right">${m.share_pct.toFixed(1)}%</span>
+                  </div>
+                </td>
+              </tr>
+            `;
+          })
+          .join('');
+
+        showReportView();
+      }
+
+      // Parse uploaded File object via PapaParse
+      function handleFile(file) {
+        hideError();
+        if (!file) return;
+        if (!file.name.toLowerCase().endsWith('.csv') && file.type !== 'text/csv') {
+          showError('Please upload a valid .csv file exported from OpenAI or OpenRouter.');
+          return;
+        }
+
+        Papa.parse(file, {
+          header: true,
+          skipEmptyLines: true,
+          complete: function (results) {
+            if (results.errors && results.errors.length > 0 && (!results.data || results.data.length === 0)) {
+              showError('Could not parse this CSV file. Please verify the file is not corrupted.');
+              return;
+            }
+            const normalized = normalizeRows(results.data, results.meta.fields);
+            runAudit(normalized, file.name, false);
+          },
+          error: function (err) {
+            showError('Failed to read CSV file: ' + (err && err.message ? err.message : 'Unknown error'));
+          },
+        });
+      }
+
+      // Generate realistic 14-day sample CSV data triggering all 4 leak types
+      function loadDemoData() {
+        hideError();
+        const rows = [];
+        const baseDate = new Date();
+        baseDate.setHours(10, 0, 0, 0);
+
+        for (let dayOffset = 13; dayOffset >= 0; dayOffset--) {
+          const day = new Date(baseDate.getTime() - dayOffset * 86400000);
+          const isSpikeDay = dayOffset === 3; // Day 11 has a runaway retry loop spike
+          const callsToday = isSpikeDay ? 145 : 32;
+
+          for (let c = 0; c < callsToday; c++) {
+            const ts = new Date(day.getTime() + c * 60000 * 4);
+            let model, inputTokens, outputTokens, cachedTokens;
+
+            if (isSpikeDay && c >= 25) {
+              // Runaway agent retry loop on gpt-4o
+              model = 'gpt-4o';
+              inputTokens = 5400 + (c % 7) * 350;
+              outputTokens = 180 + (c % 5) * 20;
+              cachedTokens = 0;
+            } else if (c % 5 === 0) {
+              // Heavy model doing short JSON extraction / routing (<300 output tokens)
+              model = 'claude-3.5-sonnet';
+              inputTokens = 2800 + (c % 4) * 200;
+              outputTokens = 120 + (c % 3) * 35;
+              cachedTokens = 0;
+            } else if (c % 5 === 1 || c % 5 === 2) {
+              // Context bloat + uncached system prompt on gpt-4o
+              model = 'gpt-4o';
+              inputTokens = 4600 + (c % 6) * 400;
+              outputTokens = 240 + (c % 4) * 30;
+              cachedTokens = 0;
+            } else if (c % 5 === 3) {
+              // Properly cached call
+              model = 'gpt-4o';
+              inputTokens = 3200;
+              outputTokens = 480;
+              cachedTokens = 2048;
+            } else {
+              // Light model doing triage
+              model = 'gpt-4o-mini';
+              inputTokens = 1400;
+              outputTokens = 190;
+              cachedTokens = 0;
+            }
+
+            const costUsd = estimateCost(model, inputTokens, outputTokens);
+            rows.push({
+              timestamp: ts,
+              dateKey: toDateKey(ts),
+              model,
+              input_tokens: inputTokens,
+              output_tokens: outputTokens,
+              cached_tokens: cachedTokens,
+              cost_usd: costUsd,
+            });
+          }
+        }
+
+        runAudit(rows, 'sample_openai_14d_usage.csv', true);
+      }
+
+      // Event Listeners
+      dropZone.addEventListener('click', () => csvFileInput.click());
+      dropZone.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          csvFileInput.click();
+        }
+      });
+
+      csvFileInput.addEventListener('change', (e) => {
+        if (e.target.files && e.target.files[0]) {
+          handleFile(e.target.files[0]);
+        }
+      });
+
+      ['dragenter', 'dragover'].forEach((evt) => {
+        dropZone.addEventListener(evt, (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          dropZone.classList.add('border-slate-900', 'bg-slate-100/80');
+        });
+      });
+
+      ['dragleave', 'drop'].forEach((evt) => {
+        dropZone.addEventListener(evt, (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          dropZone.classList.remove('border-slate-900', 'bg-slate-100/80');
+        });
+      });
+
+      dropZone.addEventListener('drop', (e) => {
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files[0]) {
+          handleFile(files[0]);
+        }
+      });
+
+      btnLoadDemo.addEventListener('click', loadDemoData);
+      btnResetTop.addEventListener('click', showUploadView);
+      btnExportPdf.addEventListener('click', () => window.print());
+      btnCloseError.addEventListener('click', hideError);
+    })();
+  </script>
+</body>
+</html>
